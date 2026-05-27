@@ -1,0 +1,98 @@
+version: '3.8'
+
+services:
+  # ==================================================
+  # 1. Database Tier: PostgreSQL
+  # ==================================================
+  db:
+    image: postgres:16-alpine
+    container_name: devops_database
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: devops_db
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - devops_network
+    # Custom Healthcheck to ensure Postgres is fully initialized
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d devops_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    restart: always
+
+  # ==================================================
+  # 2. Application Logic Tier: Express REST API
+  # ==================================================
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: devops_backend
+    environment:
+      NODE_ENV: production
+      PORT: 5000
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      DB_NAME: devops_db
+      JWT_SECRET: lpu_devops_secret_key_2026
+      APP_VERSION: v1.0.1
+      GIT_COMMIT_SHA: d4e5f6a
+    networks:
+      - devops_network
+    # Wait until DB is healthy before starting API
+    depends_on:
+      db:
+        condition: service_healthy
+    # Custom Healthcheck using curl on internal endpoint
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"const http = require('http'); http.get('http://localhost:5000/health', (res) => { if (res.statusCode === 200) process.exit(0); else process.exit(1); }).on('error', () => process.exit(1));\""]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: always
+
+  # ==================================================
+  # 3. Client Tier: React Static Web Server (Nginx)
+  # ==================================================
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: devops_frontend
+    networks:
+      - devops_network
+    restart: always
+
+  # ==================================================
+  # 4. Entrypoint Tier: Nginx Reverse Proxy
+  # ==================================================
+  proxy:
+    build:
+      context: ./nginx
+      dockerfile: Dockerfile
+    container_name: devops_proxy
+    ports:
+      - "80:80"
+    networks:
+      - devops_network
+    # Wait for the API backend to be fully healthy before serving traffic
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: always
+
+# Persistent Volume and Network Definitions
+volumes:
+  postgres_data:
+    name: devops_postgres_data
+
+networks:
+  devops_network:
+    name: devops_bridge_network
